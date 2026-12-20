@@ -19,7 +19,8 @@ use std::time::Duration;
 use log::{debug, warn};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
+use tauri_specta::Event;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
@@ -388,7 +389,7 @@ fn should_insert_space(left: &str, right: &str) -> bool {
     let Some(left_char) = left.chars().last() else {
         return false;
     };
-    let Some(right_char) = right.chars().first() else {
+    let Some(right_char) = right.chars().next() else {
         return false;
     };
     if left_char.is_whitespace() || right_char.is_whitespace() {
