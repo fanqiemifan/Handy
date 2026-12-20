@@ -897,16 +897,8 @@ impl TranscriptionManager {
         if !handled {
             let typer = self.live_typer.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(typer) = typer.as_ref() {
-                typer.update(&crate::live_polish::raw_preview_text(committed, tentative));
+                typer.update(committed);
             }
-        }
-    }
-
-    /// Push text straight into the focused input field, if live typing is on.
-    pub fn update_live_typing(&self, text: &str) {
-        let typer = self.live_typer.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(typer) = typer.as_ref() {
-            typer.update(text);
         }
     }
 

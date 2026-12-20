@@ -229,17 +229,21 @@ async fn run(
                 let Some(update) = maybe_update else {
                     break;
                 };
-                if update.committed != committed || update.tentative != tentative {
+                let committed_changed = update.committed != committed;
+                if committed_changed || update.tentative != tentative {
                     committed = update.committed;
                     tentative = update.tentative;
                     emit_composed(&app_handle, &polished, &committed, &tentative, covered_chars);
-                    if let Some(typer) = &typer {
-                        typer.update(&display_text(
-                            &polished,
-                            &committed,
-                            &tentative,
-                            covered_chars,
-                        ));
+                    // Smooth live typing: only append the stable committed
+                    // prefix to the focused input field. Volatile tentative
+                    // words and LLM rewrites stay in the overlay preview, so
+                    // the input field never flashes with Backspace edits while
+                    // the user is speaking; the polished final text replaces
+                    // it once when the recording ends.
+                    if committed_changed {
+                        if let Some(typer) = &typer {
+                            typer.update(&committed);
+                        }
                     }
                 }
             }
@@ -256,14 +260,6 @@ async fn run(
                         drop(guard);
                         if apply_result(&result, &committed, &mut polished, &mut covered_chars) {
                             emit_composed(&app_handle, &polished, &committed, &tentative, covered_chars);
-                            if let Some(typer) = &typer {
-                                typer.update(&display_text(
-                                    &polished,
-                                    &committed,
-                                    &tentative,
-                                    covered_chars,
-                                ));
-                            }
                         }
                     }
                 }
@@ -362,38 +358,6 @@ fn apply_result(
     polished.push_str(text);
     *covered_chars = input_chars;
     true
-}
-
-/// Text of the raw streaming preview before the first polished result exists.
-/// Used both as a live typing fallback and as the initial display in the target
-/// input field.
-pub(crate) fn raw_preview_text(committed: &str, tentative: &str) -> String {
-    if committed.is_empty() {
-        return tentative.to_string();
-    }
-    if tentative.is_empty() {
-        return committed.to_string();
-    }
-    let mut text = committed.to_string();
-    if should_insert_space(&text, tentative) {
-        text.push(' ');
-    }
-    text.push_str(tentative);
-    text
-}
-
-/// Full text to show in the input field: the polished prefix plus the raw
-/// remainder, or the raw preview while no polish result is available yet.
-fn display_text(polished: &str, committed: &str, tentative: &str, covered_chars: usize) -> String {
-    if polished.is_empty() {
-        raw_preview_text(committed, tentative)
-    } else {
-        format!(
-            "{}{}",
-            polished,
-            compose_tail(polished, committed, tentative, covered_chars)
-        )
-    }
 }
 
 /// Emit the polished prefix plus the raw remainder, if there is polished text

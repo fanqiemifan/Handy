@@ -862,10 +862,6 @@ impl ShortcutAction for TranscribeAction {
                                 transcription_time.elapsed(),
                                 utils::redact_text(&transcription)
                             );
-                            // Sync the typed preview to the final ASR text
-                            // immediately; the post-processing pass below may
-                            // refine it again a moment later.
-                            tm.update_live_typing(&transcription);
 
                             if post_process {
                                 if use_streaming_overlay {
