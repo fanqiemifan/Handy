@@ -12,6 +12,7 @@ use crate::language_detection::speech::speech_head;
 use crate::language_detection::{
     IdentifyError, LanguageDecision, LanguageDetector, LanguageSource, Plan,
 };
+use crate::live_polish::LivePolishSession;
 use crate::managers::audio::{create_smoothed_detector, AudioRecordingManager};
 use crate::managers::model::ModelManager;
 use crate::notices::{self, Notice, NoticeCode, NoticeSource};
@@ -275,6 +276,11 @@ pub struct TranscriptionManager {
     /// True while a background job is queued or running. It holds the model,
     /// so one transcript is never written by two models.
     job_active: Arc<AtomicBool>,
+    /// Live LLM polishing of the streaming preview, active only during a
+    /// recording started from the post-processing shortcut.
+    live_polish: Arc<Mutex<Option<LivePolishSession>>>,
+    /// Set by `start_stream`, consumed when the streaming decode begins.
+    live_polish_requested: Arc<AtomicBool>,
     /// Handy's spoken-language detector, loaded in this process on first
     /// use and unloaded with the model.
     language_detector: Arc<LanguageDetector>,
@@ -298,6 +304,8 @@ impl TranscriptionManager {
             next_stream_worker_id: Arc::new(AtomicU64::new(1)),
             active_stream_worker: Arc::new(AtomicU64::new(0)),
             job_active: Arc::new(AtomicBool::new(false)),
+            live_polish: Arc::new(Mutex::new(None)),
+            live_polish_requested: Arc::new(AtomicBool::new(false)),
             language_detector: Arc::new(LanguageDetector::default()),
         };
 
@@ -819,11 +827,14 @@ impl TranscriptionManager {
     /// worker idles until finalize/cancel and reports `None` so the caller
     /// falls back to batch transcription. Frames sent before the decode begins
     /// queue on the channel and are not lost.
-    pub fn start_stream(&self) {
+    pub fn start_stream(&self, live_polish: bool) {
         if self.router.is_open() || self.active_stream_worker.load(Ordering::Acquire) != 0 {
             warn!("start_stream called while a stream worker is already active");
             return;
         }
+        self.stop_live_polish();
+        self.live_polish_requested
+            .store(live_polish, Ordering::Release);
         let worker_id = self.next_stream_worker_id.fetch_add(1, Ordering::Relaxed);
         if self
             .active_stream_worker
@@ -838,6 +849,49 @@ impl TranscriptionManager {
 
         let manager = self.clone();
         thread::spawn(move || manager.run_stream_worker(rx, cancelled, worker_id));
+    }
+
+    /// Begin live LLM polishing for the streaming run, if the action that
+    /// started the recording asked for it. Called once the live decoder is a
+    /// real stream (the only mode that emits preview snapshots).
+    pub(super) fn start_live_polish(&self) {
+        if !self.live_polish_requested.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let settings = get_settings(&self.app_handle);
+        let session = LivePolishSession::start(self.app_handle.clone(), settings);
+        if session.is_some() {
+            info!("Live LLM polishing enabled for this recording");
+        }
+        *self
+            .live_polish
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = session;
+    }
+
+    /// Forward a raw streaming preview snapshot to the live polisher.
+    pub(super) fn update_live_polish(&self, committed: &str, tentative: &str) {
+        let guard = self
+            .live_polish
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(session) = guard.as_ref() {
+            session.update(committed, tentative);
+        }
+    }
+
+    /// Stop live polishing for the current recording, aborting any in-flight
+    /// request. Safe to call when no live polish session is active.
+    pub fn stop_live_polish(&self) {
+        self.live_polish_requested.store(false, Ordering::Release);
+        let session = self
+            .live_polish
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if session.is_some() {
+            debug!("Live LLM polishing stopped");
+        }
     }
 
     fn run_stream_worker(
@@ -952,6 +1006,7 @@ impl TranscriptionManager {
     /// Abandon any live decode without producing text (e.g. on cancel). A
     /// chunk already decoding finishes; audio queued behind it is dropped.
     pub fn cancel_stream(&self) {
+        self.stop_live_polish();
         if let Some(route) = self.router.take() {
             route.cancelled.store(true, Ordering::Release);
             let _ = route.tx.send(StreamCmd::Cancel);
@@ -986,6 +1041,7 @@ impl TranscriptionManager {
     /// batch run of the whole recording when there is no live result.
     pub fn transcribe_recording(&self, samples: Vec<f32>) -> Result<Transcription> {
         let started = Instant::now();
+        self.stop_live_polish();
         let live = self.finalize_live(samples.len())?;
         self.complete(started, samples, live)
     }

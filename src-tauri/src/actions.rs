@@ -209,13 +209,38 @@ fn should_use_streaming_overlay(style: OverlayStyle, is_streaming: bool) -> bool
 
 /// What became of a transcription's post-processing.
 #[derive(Debug, PartialEq, Eq)]
-enum PostProcessOutcome {
+pub(crate) enum PostProcessOutcome {
     /// There was no speech to process.
     Skipped,
     Done(String),
     /// The user asked for it, but it couldn't run or produced nothing, so the
     /// transcript goes out as it is.
     Failed,
+}
+
+/// Appended to the user's selected prompt for live partial requests so the
+/// model cleans without trying to finish the still-in-progress sentence.
+const LIVE_PARTIAL_INSTRUCTION: &str = "\n\nThe transcript above is a live partial captured while the speaker is still talking. It may end mid-sentence. Clean only the text that is there; do not complete the sentence, add words, or answer questions.";
+
+/// Live version of post-processing used while a streaming recording is still
+/// in progress. It uses the same provider, model, and prompt as the final
+/// post-processing pass, with an instruction that the transcript is a partial
+/// still being spoken.
+pub(crate) async fn post_process_live_partial(
+    settings: &AppSettings,
+    transcription: &str,
+) -> PostProcessOutcome {
+    let mut settings = settings.clone();
+    if let Some(prompt_id) = settings.post_process_selected_prompt_id.clone() {
+        if let Some(prompt) = settings
+            .post_process_prompts
+            .iter_mut()
+            .find(|prompt| prompt.id == prompt_id)
+        {
+            prompt.prompt.push_str(LIVE_PARTIAL_INSTRUCTION);
+        }
+    }
+    post_process_transcription(&settings, transcription).await
 }
 
 async fn post_process_transcription(
@@ -592,7 +617,9 @@ impl ShortcutAction for TranscribeAction {
             long_form: false,
         };
         if live_decode(expected_model, settings.long_form_chunking) != LiveDecode::None {
-            tm.start_stream();
+            // Only the post-process shortcut asks for live polishing; the plain
+            // dictation shortcut keeps its raw streaming preview.
+            tm.start_stream(self.post_process);
         }
         let plan_elapsed = plan_started.elapsed();
 
@@ -713,6 +740,11 @@ impl ShortcutAction for TranscribeAction {
         let rm = Arc::clone(&app.state::<Arc<AudioRecordingManager>>());
         let tm = Arc::clone(&app.state::<Arc<TranscriptionManager>>());
         let hm = Arc::clone(&app.state::<Arc<HistoryManager>>());
+
+        // Stop live polishing (and abort its in-flight request) as soon as the
+        // key is released; the final transcription + post-processing below
+        // produces the text that is pasted.
+        tm.stop_live_polish();
 
         set_tray_state(app, TrayIconState::Transcribing);
         // Stop should give immediate visual feedback. Live streaming can keep

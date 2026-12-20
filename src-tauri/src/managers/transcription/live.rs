@@ -56,6 +56,9 @@ impl<'a> LiveSession<'a> {
                 // be detected; a detect plan falls back.
                 let setup = tm.setup_for(info, &settings, &plan, &[]);
                 let stream = StreamSession::begin(tm, info, &settings, &setup, model_id)?;
+                // Preview snapshots exist for streams only; start live LLM
+                // polishing now that we know this run produces them.
+                tm.start_live_polish();
                 LiveDecoder::Stream(stream, Box::new(setup))
             }
             LiveDecode::Chunked => {
@@ -168,6 +171,7 @@ impl<'a> StreamSession<'a> {
         let on_progress = {
             let perf = Arc::clone(&perf);
             let app_handle = tm.app_handle.clone();
+            let live_polish_tm = tm.clone();
             let preview_script = PreviewScript::new(settings.chinese_script, &output_language);
             move |progress: StreamProgress| {
                 let mut perf = lock_perf(&perf);
@@ -178,6 +182,7 @@ impl<'a> StreamSession<'a> {
                     let (committed, tentative) =
                         preview_script.convert(&text.committed, &text.tentative);
                     emit_stream_text(&app_handle, &committed, &tentative);
+                    live_polish_tm.update_live_polish(&committed, &tentative);
                 }
                 perf.maybe_log();
             }

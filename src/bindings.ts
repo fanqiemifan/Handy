@@ -1068,6 +1068,7 @@ historyUpdatePayload: HistoryUpdatePayload,
 noticesChanged: NoticesChanged,
 recordingStateEvent: RecordingStateEvent,
 streamPhaseEvent: StreamPhaseEvent,
+streamPolishEvent: StreamPolishEvent,
 streamTextEvent: StreamTextEvent,
 transcriptionCompleteEvent: TranscriptionCompleteEvent,
 transcriptionJob: TranscriptionJob
@@ -1076,6 +1077,7 @@ historyUpdatePayload: "history-update-payload",
 noticesChanged: "notices-changed",
 recordingStateEvent: "recording-state-event",
 streamPhaseEvent: "stream-phase-event",
+streamPolishEvent: "stream-polish-event",
 streamTextEvent: "stream-text-event",
 transcriptionCompleteEvent: "transcription-complete-event",
 transcriptionJob: "transcription-job"
@@ -1495,6 +1497,17 @@ export type StreamPhaseEvent = { phase: StreamPhase;
  * Present only when `phase` is `Working`.
  */
 kind?: StreamWorkKind | null }
+/**
+ * One live polish result: the cleaned text produced for `input`, and the
+ * stable prefix it was requested for.
+ */
+export type StreamPolishEvent = { text: string; 
+/**
+ * Raw remainder after that prefix (newer committed text plus the volatile
+ * tentative tail), already carrying any separator space the polished
+ * prefix needs. Render directly after `text`.
+ */
+tail: string }
 /**
  * Live transcription snapshot emitted to the overlay during a streaming run.
  * `committed` is the append-only, flicker-free prefix; `tentative` is the

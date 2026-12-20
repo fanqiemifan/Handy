@@ -7,6 +7,7 @@ import type {
   Notice,
   StreamPhase,
   StreamPhaseEvent,
+  StreamPolishEvent,
   StreamTextEvent,
   StreamWorkKind,
 } from "@/bindings";
@@ -67,6 +68,10 @@ const RecordingOverlay: React.FC = () => {
     committed: "",
     tentative: "",
   });
+  // Live LLM-polished prefix from the backend while the user is still
+  // speaking; null until the first polish result arrives (or when
+  // post-processing is off, in which case the raw preview above is shown).
+  const [polishText, setPolishText] = useState<StreamPolishEvent | null>(null);
   const [phase, setPhase] = useState<StreamPhase>("listening");
   const [workKind, setWorkKind] = useState<StreamWorkKind>("transcribing");
   const [elapsed, setElapsed] = useState(0);
@@ -111,6 +116,7 @@ const RecordingOverlay: React.FC = () => {
           smoothedLevelsRef.current = Array(16).fill(0);
           setLevels(Array(WAVE_BARS).fill(0));
           setStreamText({ committed: "", tentative: "" });
+          setPolishText(null);
         }
 
         await syncLanguageFromSettings();
@@ -146,6 +152,7 @@ const RecordingOverlay: React.FC = () => {
         fadeTimerRef.current = setTimeout(() => {
           setNotice(null);
           setStreamText({ committed: "", tentative: "" });
+          setPolishText(null);
         }, OVERLAY_FADE_MS);
       });
 
@@ -168,6 +175,10 @@ const RecordingOverlay: React.FC = () => {
 
       const unlistenStream = await events.streamTextEvent.listen((event) => {
         setStreamText(event.payload);
+      });
+
+      const unlistenPolish = await events.streamPolishEvent.listen((event) => {
+        setPolishText(event.payload);
       });
 
       const unlistenPhase = await events.streamPhaseEvent.listen((event) => {
@@ -210,6 +221,7 @@ const RecordingOverlay: React.FC = () => {
         unlistenReady();
         unlistenLevel();
         unlistenStream();
+        unlistenPolish();
         unlistenPhase();
         unlistenModel();
         clearTimeout(modelLoadTimerRef.current);
@@ -235,7 +247,7 @@ const RecordingOverlay: React.FC = () => {
     // Fade the top edge only once text actually overflows the cap.
     setOverflowing(el.scrollHeight > el.clientHeight + 1);
     if (pinnedRef.current) el.scrollTop = el.scrollHeight;
-  }, [streamText]);
+  }, [streamText, polishText]);
 
   // `session` re-runs this when a new Live session starts mid-load (e.g. a
   // retry during a cold load), since the reset doesn't change the other deps.
@@ -356,8 +368,16 @@ const RecordingOverlay: React.FC = () => {
   // ---- Live overlay: a pill that sculpts open into a panel ----
   const liveNotice = state === "live_notice" ? shownNotice : null;
   if (state === "streaming" || liveNotice) {
+    // Once live polishing has produced text, show its cleaned prefix followed
+    // by the raw remainder; otherwise fall back to the raw streaming preview.
+    const displayedCommitted = polishText
+      ? polishText.text
+      : streamText.committed;
+    const displayedTentative = polishText
+      ? polishText.tail
+      : streamText.tentative;
     const hasText =
-      streamText.committed.length > 0 || streamText.tentative.length > 0;
+      displayedCommitted.length > 0 || displayedTentative.length > 0;
     const working = !liveNotice && phase === "working";
     // A notice keeps the transcript; with none, the panel explains the notice.
     const noticeText =
@@ -401,10 +421,14 @@ const RecordingOverlay: React.FC = () => {
                     </span>
                   )}
                   {noticeText && <span className="ndetail">{noticeText}</span>}
-                  <span className="committed">
-                    {streamText.committed ? streamText.committed + " " : ""}
+                  <span className={`committed${polishText ? " polished" : ""}`}>
+                    {polishText
+                      ? displayedCommitted
+                      : displayedCommitted
+                        ? displayedCommitted + " "
+                        : ""}
                   </span>
-                  <span className="tentative">{streamText.tentative}</span>
+                  <span className="tentative">{displayedTentative}</span>
                   {/* Drop the blinking caret once finalizing — it's no longer
                       capturing, and a static spinner conveys the work. */}
                   {!working && !loadingNotice && !liveNotice && (

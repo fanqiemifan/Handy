@@ -30,6 +30,10 @@ The process is entirely local:
   - **Parakeet V3** - CPU-optimized model with excellent performance and automatic language detection
 - Works on Windows, macOS, and Linux
 
+### Live polishing (fork addition)
+
+When post-processing is enabled and the chosen model supports live streaming previews, this fork also sends the growing stable transcript to the configured OpenAI-compatible post-processing provider (for example DeepSeek via the **Custom** provider) **while you are still speaking**. The recording overlay shows the cleaned prefix followed by the raw live tail, updating as your speech continues. Releasing the shortcut still runs the normal final transcription and post-processing before pasting.
+
 ## Quick Start
 
 ### Installation

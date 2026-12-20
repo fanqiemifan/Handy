@@ -14,6 +14,7 @@ mod helpers;
 mod input;
 mod language_detection;
 mod languages;
+mod live_polish;
 mod llm_client;
 mod managers;
 mod memory;
@@ -830,6 +831,7 @@ pub fn run(cli_args: CliArgs) {
             managers::transcription_jobs::TranscriptionJob,
             managers::transcription::StreamTextEvent,
             managers::transcription::StreamPhaseEvent,
+            live_polish::StreamPolishEvent,
             transcription_coordinator::RecordingStateEvent,
             actions::TranscriptionCompleteEvent,
             notices::NoticesChanged,
