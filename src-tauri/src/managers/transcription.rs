@@ -863,18 +863,12 @@ impl TranscriptionManager {
         if session.is_some() {
             info!("Live LLM polishing enabled for this recording");
         }
-        *self
-            .live_polish
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = session;
+        *self.live_polish.lock().unwrap_or_else(|e| e.into_inner()) = session;
     }
 
     /// Forward a raw streaming preview snapshot to the live polisher.
     pub(super) fn update_live_polish(&self, committed: &str, tentative: &str) {
-        let guard = self
-            .live_polish
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let guard = self.live_polish.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(session) = guard.as_ref() {
             session.update(committed, tentative);
         }

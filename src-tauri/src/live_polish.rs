@@ -87,12 +87,8 @@ impl LivePolishSession {
         let active_request = Arc::new(Mutex::new(None));
         // Called from the streaming worker thread, which has no Tokio runtime
         // context of its own; Tauri's runtime owns the controller task.
-        let _ = tauri::async_runtime::spawn(run(
-            app_handle,
-            settings,
-            rx,
-            Arc::clone(&active_request),
-        ));
+        let _ =
+            tauri::async_runtime::spawn(run(app_handle, settings, rx, Arc::clone(&active_request)));
 
         debug!("Live polishing started");
         Some(Self {
@@ -270,10 +266,7 @@ async fn run(
             last_requested = Some(input.clone());
             last_request_at = Some(now);
 
-            debug!(
-                "Live polish request {} for {} chars",
-                seq, input_chars
-            );
+            debug!("Live polish request {} for {} chars", seq, input_chars);
 
             let request_settings = settings.clone();
             let result_tx = result_tx.clone();
@@ -298,9 +291,7 @@ async fn run(
                 };
                 let _ = result_tx.send(PolishResult { seq, input, text });
             });
-            *active_request
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = Some(handle.abort_handle());
+            *active_request.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle.abort_handle());
         }
     }
 
@@ -374,12 +365,7 @@ fn emit_composed(
 /// Build the raw tail that follows `polished`: whatever part of `committed`
 /// the polish did not cover, followed by the volatile `tentative` text. A
 /// single separating space is inserted only where the two sides need one.
-fn compose_tail(
-    polished: &str,
-    committed: &str,
-    tentative: &str,
-    covered_chars: usize,
-) -> String {
+fn compose_tail(polished: &str, committed: &str, tentative: &str, covered_chars: usize) -> String {
     let remainder: String = committed.chars().skip(covered_chars).collect();
     let mut tail = remainder;
     if !tail.is_empty() && !tentative.is_empty() {
