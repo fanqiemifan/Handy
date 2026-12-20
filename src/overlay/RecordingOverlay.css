@@ -280,6 +280,16 @@
 .stext-cap .tentative {
   color: inherit;
 }
+/* Sparkle shown once live LLM polishing has returned text for this session. */
+.stext-cap .spolish {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-right: 5px;
+  color: var(--s-accent);
+  vertical-align: -1px;
+  font-style: normal;
+}
 .stext-cap .sloading {
   color: var(--s-muted);
 }

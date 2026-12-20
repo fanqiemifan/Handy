@@ -422,6 +422,15 @@ const RecordingOverlay: React.FC = () => {
                   )}
                   {noticeText && <span className="ndetail">{noticeText}</span>}
                   <span className={`committed${polishText ? " polished" : ""}`}>
+                    {polishText && (
+                      <svg
+                        className="spolish"
+                        viewBox="0 0 16 16"
+                        aria-hidden="true"
+                      >
+                        <path d="M8 1.2l1.8 4.9 5 1.9-5 1.9L8 14.8l-1.8-4.9-5-1.9 5-1.9z" />
+                      </svg>
+                    )}
                     {polishText
                       ? displayedCommitted
                       : displayedCommitted
