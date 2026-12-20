@@ -1,6 +1,8 @@
 use crate::settings::{PostProcessApiFormat, PostProcessProvider};
 use log::{debug, error, info};
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, REFERER, USER_AGENT};
+use reqwest::header::{
+    HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE, REFERER, USER_AGENT,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -179,6 +181,19 @@ impl AnthropicMessagesResponse {
     }
 }
 
+/// Stable identifier for OpenCode gateways (OpenCode Go / Zen), which ask
+/// clients to send a session id so requests route consistently.
+fn opencode_session_id() -> &'static str {
+    static SESSION: OnceLock<String> = OnceLock::new();
+    SESSION.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default();
+        format!("handy-{}-{nanos}", std::process::id())
+    })
+}
+
 /// Build headers for API requests based on provider type
 fn build_headers(provider: &PostProcessProvider, api_key: &str) -> Result<HeaderMap, String> {
     let mut headers = HeaderMap::new();
@@ -194,6 +209,18 @@ fn build_headers(provider: &PostProcessProvider, api_key: &str) -> Result<Header
         HeaderValue::from_static("Handy/1.0 (+https://github.com/cjpais/Handy)"),
     );
     headers.insert("X-Title", HeaderValue::from_static("Handy"));
+
+    // OpenCode's gateways require a session header even on the
+    // OpenAI-compatible chat completions endpoint.
+    if provider
+        .base_url
+        .to_ascii_lowercase()
+        .contains("opencode.ai")
+    {
+        let session = HeaderValue::from_str(opencode_session_id())
+            .map_err(|e| format!("Invalid OpenCode session header value: {}", e))?;
+        headers.insert(HeaderName::from_static("x-opencode-session"), session);
+    }
 
     // Provider-specific auth headers
     if !api_key.is_empty() {
