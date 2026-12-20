@@ -862,6 +862,10 @@ impl ShortcutAction for TranscribeAction {
                                 transcription_time.elapsed(),
                                 utils::redact_text(&transcription)
                             );
+                            // Sync the typed preview to the final ASR text
+                            // immediately; the post-processing pass below may
+                            // refine it again a moment later.
+                            tm.update_live_typing(&transcription);
 
                             if post_process {
                                 if use_streaming_overlay {
@@ -917,16 +921,52 @@ impl ShortcutAction for TranscribeAction {
                                 return;
                             };
 
+                            let post_process_failed = processed.post_process_failed;
+                            let session = RECORDING_SESSION.load(Ordering::SeqCst);
+
                             if final_text.is_empty() {
+                                let _ = tm.finish_live_typing("");
                                 finish_without_text(&ah, input_silent, sample_count, stop_time);
+                            } else if tm.finish_live_typing(&final_text) {
+                                // The transcript was written into the focused
+                                // input field directly (live typing), so skip
+                                // the clipboard/paste path entirely.
+                                debug!(
+                                    "Final transcript delivered through live typing in {:?}",
+                                    stop_time.elapsed()
+                                );
+                                let owns_ui =
+                                    || RECORDING_SESSION.load(Ordering::SeqCst) == session;
+                                if owns_ui() {
+                                    notices::clear(&ah, NoticeSource::Dictation);
+                                }
+                                let notice = post_process_failed.then(|| {
+                                    Notice::new(
+                                        NoticeCode::PostProcessFailed,
+                                        NoticeSource::Dictation,
+                                    )
+                                });
+                                match (owns_ui(), notice) {
+                                    (true, Some(notice)) => notices::raise(&ah, notice),
+                                    (true, None) => utils::hide_recording_overlay(&ah),
+                                    (false, Some(notice)) => {
+                                        notices::raise_without_overlay(&ah, notice)
+                                    }
+                                    (false, None) => {}
+                                }
+                                if owns_ui() {
+                                    set_tray_state(&ah, TrayIconState::Idle);
+                                }
+                                emit_transcription_complete(
+                                    &ah,
+                                    TranscriptionOutcome::Typed,
+                                    sample_count,
+                                    stop_time,
+                                );
                             } else {
                                 let ah_clone = ah.clone();
                                 let paste_time = Instant::now();
-                                let post_process_failed = processed.post_process_failed;
                                 let rm_for_paste = Arc::clone(&rm);
-                                // Taken before the paste thread exists, and so
-                                // before the next session can start.
-                                let session = RECORDING_SESSION.load(Ordering::SeqCst);
                                 // Off the main thread: paste sleeps between steps, and a
                                 // paste into Handy's own windows needs the main thread free.
                                 std::thread::Builder::new()
@@ -1032,6 +1072,7 @@ impl ShortcutAction for TranscribeAction {
                             }
 
                             error!("Transcription failed: {}", err);
+                            tm.cancel_live_typing();
                             notices::raise(
                                 &ah,
                                 Notice::new(

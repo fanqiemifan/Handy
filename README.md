@@ -34,6 +34,8 @@ The process is entirely local:
 
 When post-processing is enabled and the chosen model supports live streaming previews, this fork also sends the growing stable transcript to the configured OpenAI-compatible post-processing provider (for example DeepSeek via the **Custom** provider) **while you are still speaking**. The recording overlay shows the cleaned prefix followed by the raw live tail, updating as your speech continues. Releasing the shortcut still runs the normal final transcription and post-processing before pasting.
 
+With `live_typing_enabled` in `settings_store.json` (Windows), the live preview is also written **directly into the focused input field** while you speak: updates are diffed and corrected with Backspace + retyped characters, and the final transcript replaces the preview on release (no clipboard paste needed). Use tap/toggle recording (or a non-modifier shortcut) rather than holding Ctrl, since simulated typing is deferred while a modifier key is physically held. Live typing pairs with a streaming model such as `nemotron-3.5-asr-streaming-0.6b`.
+
 ## Quick Start
 
 ### Installation

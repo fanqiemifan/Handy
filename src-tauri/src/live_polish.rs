@@ -26,6 +26,7 @@ use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use crate::actions::{post_process_live_partial, PostProcessOutcome};
+use crate::live_typing::LiveTypingHandle;
 use crate::settings::{AppSettings, OverlayStyle, PostProcessApiFormat};
 
 /// Minimum wall time between two polish requests. Streaming previews can
@@ -78,7 +79,11 @@ impl LivePolishSession {
     ///
     /// Returns `None` when post-processing is disabled, incomplete, or uses
     /// an API format live polishing does not stream (Anthropic).
-    pub fn start(app_handle: AppHandle, settings: AppSettings) -> Option<Self> {
+    pub fn start(
+        app_handle: AppHandle,
+        settings: AppSettings,
+        typer: Option<LiveTypingHandle>,
+    ) -> Option<Self> {
         if let Some(reason) = unavailable_reason(&settings) {
             debug!("Live polishing unavailable: {}", reason);
             return None;
@@ -88,8 +93,13 @@ impl LivePolishSession {
         let active_request = Arc::new(Mutex::new(None));
         // Called from the streaming worker thread, which has no Tokio runtime
         // context of its own; Tauri's runtime owns the controller task.
-        let _ =
-            tauri::async_runtime::spawn(run(app_handle, settings, rx, Arc::clone(&active_request)));
+        let _ = tauri::async_runtime::spawn(run(
+            app_handle,
+            settings,
+            rx,
+            Arc::clone(&active_request),
+            typer,
+        ));
 
         debug!("Live polishing started");
         Some(Self {
@@ -173,6 +183,7 @@ async fn run(
     settings: AppSettings,
     mut rx: mpsc::UnboundedReceiver<PreviewUpdate>,
     active_request: Arc<Mutex<Option<AbortHandle>>>,
+    typer: Option<LiveTypingHandle>,
 ) {
     let (result_tx, mut result_rx) = mpsc::unbounded_channel::<PolishResult>();
     let mut next_seq: u64 = 0;
@@ -222,6 +233,14 @@ async fn run(
                     committed = update.committed;
                     tentative = update.tentative;
                     emit_composed(&app_handle, &polished, &committed, &tentative, covered_chars);
+                    if let Some(typer) = &typer {
+                        typer.update(&display_text(
+                            &polished,
+                            &committed,
+                            &tentative,
+                            covered_chars,
+                        ));
+                    }
                 }
             }
             maybe_result = result_rx.recv() => {
@@ -235,13 +254,16 @@ async fn run(
                             .unwrap_or_else(|e| e.into_inner());
                         guard.take();
                         drop(guard);
-                        if apply_result(
-                            &result,
-                            &committed,
-                            &mut polished,
-                            &mut covered_chars,
-                        ) {
+                        if apply_result(&result, &committed, &mut polished, &mut covered_chars) {
                             emit_composed(&app_handle, &polished, &committed, &tentative, covered_chars);
+                            if let Some(typer) = &typer {
+                                typer.update(&display_text(
+                                    &polished,
+                                    &committed,
+                                    &tentative,
+                                    covered_chars,
+                                ));
+                            }
                         }
                     }
                 }
@@ -340,6 +362,38 @@ fn apply_result(
     polished.push_str(text);
     *covered_chars = input_chars;
     true
+}
+
+/// Text of the raw streaming preview before the first polished result exists.
+/// Used both as a live typing fallback and as the initial display in the target
+/// input field.
+pub(crate) fn raw_preview_text(committed: &str, tentative: &str) -> String {
+    if committed.is_empty() {
+        return tentative.to_string();
+    }
+    if tentative.is_empty() {
+        return committed.to_string();
+    }
+    let mut text = committed.to_string();
+    if should_insert_space(&text, tentative) {
+        text.push(' ');
+    }
+    text.push_str(tentative);
+    text
+}
+
+/// Full text to show in the input field: the polished prefix plus the raw
+/// remainder, or the raw preview while no polish result is available yet.
+fn display_text(polished: &str, committed: &str, tentative: &str, covered_chars: usize) -> String {
+    if polished.is_empty() {
+        raw_preview_text(committed, tentative)
+    } else {
+        format!(
+            "{}{}",
+            polished,
+            compose_tail(polished, committed, tentative, covered_chars)
+        )
+    }
 }
 
 /// Emit the polished prefix plus the raw remainder, if there is polished text

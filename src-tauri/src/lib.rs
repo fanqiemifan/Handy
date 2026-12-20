@@ -15,6 +15,7 @@ mod input;
 mod language_detection;
 mod languages;
 mod live_polish;
+mod live_typing;
 mod llm_client;
 mod managers;
 mod memory;

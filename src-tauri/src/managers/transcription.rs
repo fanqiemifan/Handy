@@ -13,6 +13,7 @@ use crate::language_detection::{
     IdentifyError, LanguageDecision, LanguageDetector, LanguageSource, Plan,
 };
 use crate::live_polish::LivePolishSession;
+use crate::live_typing::LiveTypingHandle;
 use crate::managers::audio::{create_smoothed_detector, AudioRecordingManager};
 use crate::managers::model::ModelManager;
 use crate::notices::{self, Notice, NoticeCode, NoticeSource};
@@ -279,6 +280,9 @@ pub struct TranscriptionManager {
     /// Live LLM polishing of the streaming preview, active only during a
     /// recording started from the post-processing shortcut.
     live_polish: Arc<Mutex<Option<LivePolishSession>>>,
+    /// Live typing into the focused input field, when enabled. Kept alive past
+    /// `stop_live_polish` so the final transcript can replace the typed preview.
+    live_typer: Arc<Mutex<Option<LiveTypingHandle>>>,
     /// Set by `start_stream`, consumed when the streaming decode begins.
     live_polish_requested: Arc<AtomicBool>,
     /// Handy's spoken-language detector, loaded in this process on first
@@ -305,6 +309,7 @@ impl TranscriptionManager {
             active_stream_worker: Arc::new(AtomicU64::new(0)),
             job_active: Arc::new(AtomicBool::new(false)),
             live_polish: Arc::new(Mutex::new(None)),
+            live_typer: Arc::new(Mutex::new(None)),
             live_polish_requested: Arc::new(AtomicBool::new(false)),
             language_detector: Arc::new(LanguageDetector::default()),
         };
@@ -833,6 +838,7 @@ impl TranscriptionManager {
             return;
         }
         self.stop_live_polish();
+        self.cancel_live_typing();
         self.live_polish_requested
             .store(live_polish, Ordering::Release);
         let worker_id = self.next_stream_worker_id.fetch_add(1, Ordering::Relaxed);
@@ -859,18 +865,75 @@ impl TranscriptionManager {
             return;
         }
         let settings = get_settings(&self.app_handle);
-        let session = LivePolishSession::start(self.app_handle.clone(), settings);
+        let typer = if settings.live_typing_enabled {
+            crate::live_typing::start(self.app_handle.clone())
+        } else {
+            None
+        };
+        if typer.is_some() {
+            info!("Live typing into the focused field enabled for this recording");
+        }
+        *self.live_typer.lock().unwrap_or_else(|e| e.into_inner()) = typer.clone();
+        let session = LivePolishSession::start(self.app_handle.clone(), settings, typer);
         if session.is_some() {
             info!("Live LLM polishing enabled for this recording");
         }
         *self.live_polish.lock().unwrap_or_else(|e| e.into_inner()) = session;
     }
 
-    /// Forward a raw streaming preview snapshot to the live polisher.
+    /// Forward a raw streaming preview snapshot to the live polisher, or
+    /// straight to live typing when no LLM polisher is configured.
     pub(super) fn update_live_polish(&self, committed: &str, tentative: &str) {
-        let guard = self.live_polish.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(session) = guard.as_ref() {
-            session.update(committed, tentative);
+        let handled = {
+            let guard = self.live_polish.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.as_ref() {
+                Some(session) => {
+                    session.update(committed, tentative);
+                    true
+                }
+                None => false,
+            }
+        };
+        if !handled {
+            let typer = self.live_typer.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(typer) = typer.as_ref() {
+                typer.update(&crate::live_polish::raw_preview_text(committed, tentative));
+            }
+        }
+    }
+
+    /// Push text straight into the focused input field, if live typing is on.
+    pub fn update_live_typing(&self, text: &str) {
+        let typer = self.live_typer.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(typer) = typer.as_ref() {
+            typer.update(text);
+        }
+    }
+
+    /// Replace the live-typed preview with the final transcript and stop live
+    /// typing. Returns true when the final text was delivered by typing, so
+    /// the caller must not paste it again.
+    pub fn finish_live_typing(&self, text: &str) -> bool {
+        let typer = self
+            .live_typer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        match typer {
+            Some(typer) => typer.finish(text),
+            None => false,
+        }
+    }
+
+    /// Abort live typing and erase whatever it typed into the focused field.
+    pub fn cancel_live_typing(&self) {
+        let typer = self
+            .live_typer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(typer) = typer {
+            typer.cancel();
         }
     }
 
@@ -1001,6 +1064,7 @@ impl TranscriptionManager {
     /// chunk already decoding finishes; audio queued behind it is dropped.
     pub fn cancel_stream(&self) {
         self.stop_live_polish();
+        self.cancel_live_typing();
         if let Some(route) = self.router.take() {
             route.cancelled.store(true, Ordering::Release);
             let _ = route.tx.send(StreamCmd::Cancel);
