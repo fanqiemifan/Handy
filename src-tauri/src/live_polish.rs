@@ -137,9 +137,9 @@ pub(crate) fn unavailable_reason(settings: &AppSettings) -> Option<&'static str>
     if !settings.post_process_enabled {
         return Some("post-processing is disabled");
     }
-    // Only the Live overlay renders streaming text; other styles would pay
-    // for LLM requests whose result the user cannot see.
-    if settings.overlay_style != OverlayStyle::Live {
+    // The Live overlay renders streaming previews; with live typing enabled
+    // the focused input field shows the text instead, so no overlay is needed.
+    if settings.overlay_style != OverlayStyle::Live && !settings.live_typing_enabled {
         return Some("the Live overlay style is required to show polished previews");
     }
 
@@ -596,6 +596,14 @@ mod tests {
         let mut settings = configured_settings();
         settings.overlay_style = OverlayStyle::Minimal;
         assert!(unavailable_reason(&settings).is_some());
+    }
+
+    #[test]
+    fn live_typing_allows_live_polish_without_overlay() {
+        let mut settings = configured_settings();
+        settings.overlay_style = OverlayStyle::None;
+        settings.live_typing_enabled = true;
+        assert_eq!(unavailable_reason(&settings), None);
     }
 
     #[test]
