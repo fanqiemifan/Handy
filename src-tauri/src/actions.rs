@@ -163,6 +163,28 @@ fn build_system_prompt(prompt_template: &str) -> String {
     prompt_template.replace("${output}", "").trim().to_string()
 }
 
+/// Appends the user's custom-word dictionary to the post-processing prompt so
+/// names, slang, and mixed-language terms stay consistent with what the ASR
+/// vocabulary was biased toward.
+fn prompt_with_vocabulary(mut prompt: String, custom_words: &[String]) -> String {
+    let terms: Vec<&str> = custom_words
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|word| !word.is_empty())
+        .collect();
+    if terms.is_empty() {
+        return prompt;
+    }
+    prompt.push_str(
+        "
+
+用户词表（口语里出现发音相近的词时，优先考虑这些写法，但要结合上下文判断，不要强行替换无关词）：",
+    );
+    prompt.push_str(&terms.join("、"));
+    prompt
+}
+
 /// Returns `true` when a transcription has no meaningful content to
 /// post-process (empty or whitespace-only). Used to skip the post-processing
 /// LLM call when nothing was actually transcribed, which would otherwise make
@@ -301,6 +323,8 @@ async fn post_process_transcription(
         debug!("Post-processing skipped because the selected prompt is empty");
         return PostProcessOutcome::Failed;
     }
+
+    let prompt = prompt_with_vocabulary(prompt, &settings.custom_words);
 
     debug!(
         "Starting LLM post-processing with provider '{}' (model: {})",

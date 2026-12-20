@@ -234,15 +234,15 @@ async fn run(
                     committed = update.committed;
                     tentative = update.tentative;
                     emit_composed(&app_handle, &polished, &committed, &tentative, covered_chars);
-                    // Smooth live typing: only append the stable committed
-                    // prefix to the focused input field. Volatile tentative
-                    // words and LLM rewrites stay in the overlay preview, so
-                    // the input field never flashes with Backspace edits while
-                    // the user is speaking; the polished final text replaces
-                    // it once when the recording ends.
+                    // Show the best stable text in the input field: the
+                    // polished prefix plus the raw committed remainder. The
+                    // volatile tentative tail stays out of the input field so
+                    // half-recognized words never flicker there; committed
+                    // growth appends and each polished result corrects the
+                    // stable prefix as the user speaks.
                     if committed_changed {
                         if let Some(typer) = &typer {
-                            typer.update(&committed);
+                            typer.update(&typing_display(&polished, &committed, covered_chars));
                         }
                     }
                 }
@@ -260,6 +260,9 @@ async fn run(
                         drop(guard);
                         if apply_result(&result, &committed, &mut polished, &mut covered_chars) {
                             emit_composed(&app_handle, &polished, &committed, &tentative, covered_chars);
+                            if let Some(typer) = &typer {
+                                typer.update(&typing_display(&polished, &committed, covered_chars));
+                            }
                         }
                     }
                 }
@@ -354,10 +357,28 @@ fn apply_result(
     if input_chars < *covered_chars {
         return false;
     }
+    if input_chars == *covered_chars && polished.as_str() == text {
+        return false;
+    }
     polished.clear();
     polished.push_str(text);
     *covered_chars = input_chars;
     true
+}
+
+/// Text for the focused input field: the polished prefix plus the raw
+/// committed remainder. Unlike the overlay display it excludes the volatile
+/// tentative tail, keeping the input field stable while the model is still
+/// deciding those words.
+fn typing_display(polished: &str, committed: &str, covered_chars: usize) -> String {
+    if polished.is_empty() {
+        return committed.to_string();
+    }
+    format!(
+        "{}{}",
+        polished,
+        compose_tail(polished, committed, "", covered_chars)
+    )
 }
 
 /// Emit the polished prefix plus the raw remainder, if there is polished text
