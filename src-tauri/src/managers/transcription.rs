@@ -861,9 +861,7 @@ impl TranscriptionManager {
     /// started the recording asked for it. Called once the live decoder is a
     /// real stream (the only mode that emits preview snapshots).
     pub(super) fn start_live_polish(&self) {
-        if !self.live_polish_requested.swap(false, Ordering::AcqRel) {
-            return;
-        }
+        let post_process_requested = self.live_polish_requested.swap(false, Ordering::AcqRel);
         let settings = get_settings(&self.app_handle);
         let typer = if settings.live_typing_enabled {
             crate::live_typing::start(self.app_handle.clone())
@@ -874,7 +872,11 @@ impl TranscriptionManager {
             info!("Live typing into the focused field enabled for this recording");
         }
         *self.live_typer.lock().unwrap_or_else(|e| e.into_inner()) = typer.clone();
-        let session = LivePolishSession::start(self.app_handle.clone(), settings, typer);
+        let session = if post_process_requested {
+            LivePolishSession::start(self.app_handle.clone(), settings, typer)
+        } else {
+            None
+        };
         if session.is_some() {
             info!("Live LLM polishing enabled for this recording");
         }
