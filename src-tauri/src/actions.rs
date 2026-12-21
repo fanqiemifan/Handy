@@ -538,6 +538,138 @@ fn text_script(text: &str) -> TextScript {
     }
 }
 
+/// Extracts unique, meaningful English words from a transcript. Short
+/// function words and spoken fillers are ignored so their removal (normal
+/// dictation cleanup) never looks like a translation.
+fn meaningful_english_tokens(text: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "the",
+        "and",
+        "for",
+        "with",
+        "you",
+        "your",
+        "are",
+        "was",
+        "were",
+        "have",
+        "has",
+        "had",
+        "that",
+        "this",
+        "these",
+        "those",
+        "from",
+        "into",
+        "onto",
+        "about",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "how",
+        "why",
+        "can",
+        "could",
+        "should",
+        "would",
+        "will",
+        "just",
+        "really",
+        "actually",
+        "basically",
+        "like",
+        "know",
+        "mean",
+        "uh",
+        "um",
+        "umm",
+        "uhh",
+        "erm",
+        "hmm",
+        "yeah",
+        "okay",
+        "not",
+        "but",
+        "its",
+        "his",
+        "her",
+        "him",
+        "she",
+        "they",
+        "them",
+        "our",
+        "also",
+        "very",
+        "too",
+        "then",
+        "than",
+        "been",
+        "being",
+        "does",
+        "did",
+        "doing",
+        "done",
+        "one",
+        "out",
+        "use",
+    ];
+
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    for ch in text.chars().chain(std::iter::once(' ')) {
+        if ch.is_ascii_alphabetic() {
+            current.push(ch.to_ascii_lowercase());
+        } else if !current.is_empty() {
+            if current.len() >= 3 && !STOP.contains(&current.as_str()) && !tokens.contains(&current)
+            {
+                tokens.push(std::mem::take(&mut current));
+            } else {
+                current.clear();
+            }
+        }
+    }
+    tokens
+}
+
+fn english_tokens_match(source: &str, candidate: &str) -> bool {
+    if source == candidate {
+        return true;
+    }
+    let max_len = source.len().max(candidate.len());
+    if max_len < 4 {
+        return false;
+    }
+    // Allow small correction edits such as cluod -> Claude, deepsek -> DeepSeek.
+    let allowed = if max_len >= 6 { 3 } else { 2 };
+    strsim::levenshtein(source, candidate) <= allowed
+}
+
+/// True when meaningful English words from the source mostly vanished from
+/// the model output (translated into Chinese or otherwise rewritten away).
+/// This is intentionally conservative: mixed-language speech keeps its
+/// English terms, so losing all of them is a high-confidence violation.
+fn english_terms_dropped(source: &str, output: &str) -> bool {
+    let source_tokens = meaningful_english_tokens(source);
+    if source_tokens.is_empty() {
+        return false;
+    }
+    let output_tokens = meaningful_english_tokens(output);
+    let matched = source_tokens
+        .iter()
+        .filter(|source_token| {
+            output_tokens
+                .iter()
+                .any(|candidate| english_tokens_match(source_token, candidate))
+        })
+        .count();
+    if matched == 0 {
+        return true;
+    }
+    source_tokens.len() >= 2 && matched * 2 < source_tokens.len()
+}
+
 /// True when a mostly-English source came back mostly-Chinese (or the
 /// reverse) — the model translated instead of preserving the original
 /// language. Mixed-language speech is left alone.
@@ -590,9 +722,12 @@ pub(crate) async fn process_transcription_output(
             PostProcessOutcome::Skipped => {}
             PostProcessOutcome::Failed => post_process_failed = true,
             PostProcessOutcome::Done(processed_text) => {
-                if language_flipped(transcription, &processed_text) {
+                let flipped = language_flipped(transcription, &processed_text);
+                let english_dropped = english_terms_dropped(transcription, &processed_text);
+                if flipped || english_dropped {
                     warn!(
-                        "Post-processing changed the transcript language; keeping the original transcription"
+                        "Post-processing changed the transcript language (flipped={}, english_dropped={}); keeping the original transcription",
+                        flipped, english_dropped
                     );
                 } else {
                     post_processed_text = Some(processed_text.clone());
@@ -1264,7 +1399,7 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
 #[cfg(test)]
 mod tests {
     use super::{
-        complete_unless_cancelled, is_blank_transcription, language_flipped,
+        complete_unless_cancelled, english_terms_dropped, is_blank_transcription, language_flipped,
         non_blank_post_processed_text, post_process_transcription, should_use_streaming_overlay,
         strip_invisible_chars, strip_think_block, PostProcessOutcome,
     };
@@ -1475,5 +1610,42 @@ mod tests {
             "我用 Claude 写了一个 agent。"
         ));
         assert!(!language_flipped("OK", "好的"));
+    }
+
+    #[test]
+    fn detects_translated_english_terms_inside_mixed_speech() {
+        assert!(english_terms_dropped(
+            "这个功能有点 emo",
+            "这个功能有点抑郁"
+        ));
+        assert!(english_terms_dropped(
+            "我们把这个 agent 的 prompt 改成中文，但是 keep the API key in English",
+            "我们把这个代理的提示词改成中文，但是保留接口密钥用英文"
+        ));
+        assert!(english_terms_dropped(
+            "我刚刚用 cluod code 写了个 harness",
+            "我刚刚用代码工具写了个框架"
+        ));
+    }
+
+    #[test]
+    fn preserves_corrected_mixed_english_terms() {
+        assert!(!english_terms_dropped(
+            "这个功能有点 emo",
+            "这个功能有点 emo。"
+        ));
+        assert!(!english_terms_dropped(
+            "我们把这个 agent 的 prompt 改成中文，但是 keep the API key in English",
+            "我们把这个 Agent 的 prompt 改成中文，但是 keep the API key in English，不要提交到 GitHub。"
+        ));
+        assert!(!english_terms_dropped(
+            "我刚刚用 cluod code 写了个 harness，然后 deploy 到 github 上",
+            "我刚刚用 Claude Code 写了个 harness，然后 deploy 到 GitHub 上。"
+        ));
+        assert!(!english_terms_dropped("今天天气不错", "今天天气不错。"));
+        assert!(!english_terms_dropped(
+            "Yeah, I like this type of input.",
+            "Yeah, I like this type of input."
+        ));
     }
 }
