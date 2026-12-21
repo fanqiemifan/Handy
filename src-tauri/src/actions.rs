@@ -496,6 +496,58 @@ async fn post_process_transcription(
     }
 }
 
+/// Dominant writing system of a transcript, used to reject LLM replies that
+/// translated the user's speech instead of only correcting it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextScript {
+    Cjk,
+    Latin,
+    Mixed,
+    Unknown,
+}
+
+fn text_script(text: &str) -> TextScript {
+    let mut cjk = 0usize;
+    let mut latin = 0usize;
+    for ch in text.chars() {
+        let cp = ch as u32;
+        let is_cjk = matches!(
+            cp,
+            0x3040..=0x30FF
+                | 0x3400..=0x4DBF
+                | 0x4E00..=0x9FFF
+                | 0xAC00..=0xD7AF
+                | 0x20000..=0x2A6DF
+        );
+        if is_cjk {
+            cjk += 1;
+        } else if ch.is_ascii_alphabetic() {
+            latin += 1;
+        }
+    }
+    let total = cjk + latin;
+    if total < 4 {
+        return TextScript::Unknown;
+    }
+    if cjk * 3 <= latin {
+        TextScript::Latin
+    } else if latin * 3 <= cjk {
+        TextScript::Cjk
+    } else {
+        TextScript::Mixed
+    }
+}
+
+/// True when a mostly-English source came back mostly-Chinese (or the
+/// reverse) — the model translated instead of preserving the original
+/// language. Mixed-language speech is left alone.
+fn language_flipped(source: &str, output: &str) -> bool {
+    matches!(
+        (text_script(source), text_script(output)),
+        (TextScript::Latin, TextScript::Cjk) | (TextScript::Cjk, TextScript::Latin)
+    )
+}
+
 pub(crate) struct ProcessedTranscription {
     pub final_text: String,
     pub post_processed_text: Option<String>,
@@ -538,8 +590,14 @@ pub(crate) async fn process_transcription_output(
             PostProcessOutcome::Skipped => {}
             PostProcessOutcome::Failed => post_process_failed = true,
             PostProcessOutcome::Done(processed_text) => {
-                post_processed_text = Some(processed_text.clone());
-                final_text = processed_text;
+                if language_flipped(transcription, &processed_text) {
+                    warn!(
+                        "Post-processing changed the transcript language; keeping the original transcription"
+                    );
+                } else {
+                    post_processed_text = Some(processed_text.clone());
+                    final_text = processed_text;
+                }
 
                 if let Some(prompt_id) = &settings.post_process_selected_prompt_id {
                     if let Some(prompt) = settings
@@ -1206,9 +1264,9 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
 #[cfg(test)]
 mod tests {
     use super::{
-        complete_unless_cancelled, is_blank_transcription, non_blank_post_processed_text,
-        post_process_transcription, should_use_streaming_overlay, strip_invisible_chars,
-        strip_think_block, PostProcessOutcome,
+        complete_unless_cancelled, is_blank_transcription, language_flipped,
+        non_blank_post_processed_text, post_process_transcription, should_use_streaming_overlay,
+        strip_invisible_chars, strip_think_block, PostProcessOutcome,
     };
     use crate::settings::{get_default_settings, AppSettings, OverlayStyle};
     use std::future;
@@ -1396,5 +1454,26 @@ mod tests {
         assert!(!should_use_streaming_overlay(OverlayStyle::Live, false));
         assert!(!should_use_streaming_overlay(OverlayStyle::Minimal, true));
         assert!(!should_use_streaming_overlay(OverlayStyle::None, true));
+    }
+
+    #[test]
+    fn detects_translated_english_or_chinese_replies() {
+        assert!(language_flipped(
+            "You should probably answer me that question.",
+            "你应该回答我那个问题。"
+        ));
+        assert!(language_flipped(
+            "是的我现在就在说中文",
+            "Yes, I am speaking Chinese right now."
+        ));
+        assert!(!language_flipped(
+            "You should probably answer me that question.",
+            "You should probably answer me that question."
+        ));
+        assert!(!language_flipped(
+            "我用 Claude 写了一个 agent",
+            "我用 Claude 写了一个 agent。"
+        ));
+        assert!(!language_flipped("OK", "好的"));
     }
 }
